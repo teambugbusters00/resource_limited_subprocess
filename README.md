@@ -1,21 +1,5 @@
 # Post-Training Alignment Benchmark: RFT vs. GRPO vs. Online DPO (`Qwen2.5-1.5B-Instruct`)
-I was studying and researching something, then I got this problem.
-Most LLM fine-tuning demos look great on training loss and quietly overfit or regress on unseen benchmarks.
-git hub repo : https://lnkd.in/d6AdACcD
-I built a controlled post-training lab from scratch on a free Colab T4 GPU to benchmark RFT vs. GRPO-style Online RL vs. Online DPO head-to-head on Qwen2.5-1.5B-Instruct across MBPP (train/dev/test) and HumanEval (out-of-distribution).
-To make the comparison fair and eliminate silent RL/DPO no-ops:
-Difficulty-Filtered Training Pool: Profiled the base model (k=8, T=1.0) first to train only on learnable tasks (0 < pass_rate < 1) where advantage signals are non-zero.
-Parallel Training from One Base: Trained RFT, GRPO (signed group-normalized advantages), and Online DPO (zero-extra-VRAM base reference via adapter toggling + NLL anchor) independently from the exact same base weights.
-Strict Statistical Guardrails: Graded completions in a resource-limited subprocess, selected checkpoints on DEV only, and ran 4,000-resample paired-bootstrap 95% CIs on untouched test splits.
-What the full run revealed:
-In-Distribution vs. OOD Trade-Off: RFT delivered a statistically significant ~+4.5% pass@1 gain on held-out MBPP Test (95% CI strictly > 0), but dipped ~-3.4% OOD on HumanEval due to style overfitting. GRPO was the only method to post a positive OOD gain on HumanEval (~+3.0%, reaching ~59% pass@1) while holding MBPP gains.
-Online DPO Momentum: Nearly matched RFT on MBPP Test (~+3.6% pass@1) as implicit preference margins broke out to +0.25 by step 16.
-~35% Token Reduction (Zero Length-Hacking): Instead of becoming verbose, GRPO cut mean response length from ~80 tokens down to ~52 tokens with 0% truncation.
-Sandboxed eval harness, and results 
-Inspired by the post-training and RLVR engineering work at  . 
-Reading engineering blogs from AI labs and infra teams keeps surfacing the exact gap between clean training curves and real-world serving or generalization bottlenecks so I decided to test it directly.
-#MachineLearning #LLM #ReinforcementLearning #PostTraining #GRPO #DPO #PyTorch #AIEngineering Fireworks AI Google 
-A controlled, eval-driven post-training alignment benchmark on a single **Tesla T4 (15.6 GB VRAM)** GPU comparing **RFT** (Rejection-Sampling Fine-Tuning), **GRPO-style Online RL**, and **Online DPO**—each trained independently via LoRA (`r=16`, `lora_alpha=32`) from the exact same `Qwen/Qwen2.5-1.5B-Instruct` base checkpoint and graded inside a resource-limited subprocess sandbox (`GUARD`).
+
 
 > **Notebook:** [`resource_limited_subprocess_(`GUARD`),_selects_checkpoints_strictly_on_`dev`_(falling_back_to_`base`_on_ties_regressions),_and_reports_`pass_1`_and_`pass_k`_with_4,000_resample_paired_bootstrap_95_confi (2).ipynb`](resource_limited_subprocess_%28%60GUARD%60%29%2C_selects_checkpoints_strictly_on_%60dev%60_%28falling_back_to_%60base%60_on_ties_regressions%29%2C_and_reports_%60pass_1%60_and_%60pass_k%60_with_4%2C000_resample_paired_bootstrap_95_confi%20%282%29.ipynb)
 
