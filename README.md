@@ -1,7 +1,83 @@
 # Post-Training Alignment Benchmark: RFT vs. GRPO vs. Online DPO (`Qwen2.5-1.5B-Instruct`)
 
-
 > **Notebook:** [`resource_limited_subprocess_(`GUARD`),_selects_checkpoints_strictly_on_`dev`_(falling_back_to_`base`_on_ties_regressions),_and_reports_`pass_1`_and_`pass_k`_with_4,000_resample_paired_bootstrap_95_confi (2).ipynb`](resource_limited_subprocess_%28%60GUARD%60%29%2C_selects_checkpoints_strictly_on_%60dev%60_%28falling_back_to_%60base%60_on_ties_regressions%29%2C_and_reports_%60pass_1%60_and_%60pass_k%60_with_4%2C000_resample_paired_bootstrap_95_confi%20%282%29.ipynb)
+
+[![Model](https://img.shields.io/badge/Model-Qwen2.5--1.5B--Instruct-6d28d9?style=for-the-badge)](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct)
+[![Framework](https://img.shields.io/badge/PyTorch-LoRA%20r%3D16-ee4c2c?style=for-the-badge&logo=pytorch&logoColor=white)](https://pytorch.org/)
+[![Methods](https://img.shields.io/badge/Methods-RFT%20%7C%20GRPO%20%7C%20Online%20DPO-2563eb?style=for-the-badge)](#end-to-end-benchmark-workflow)
+[![Benchmarks](https://img.shields.io/badge/Eval-MBPP%20%2B%20HumanEval%20OOD-059669?style=for-the-badge)](#quantitative-results-cell-11-output)
+[![Hardware](https://img.shields.io/badge/GPU-Colab%20Tesla%20T4%20(15.6GB)-f59e0b?style=for-the-badge&logo=googlecolab&logoColor=white)](#running-the-notebook)
+[![Sandbox](https://img.shields.io/badge/Sandbox-GUARD%20Subprocess-0f172a?style=for-the-badge)](#experiment-design--guardrails)
+
+---
+
+## End-to-End Benchmark Workflow
+
+```mermaid
+flowchart TD
+    BASE["Base Checkpoint\nQwen2.5-1.5B-Instruct + LoRA r=16"] --> PROF["Difficulty-Filtered Pool Profiling\nMBPP Train n=200, k=8 at T=1.0"]
+    PROF -->|"53 Never Solved (p=0) + 21 Always Solved (p=1)"| DROP["Filtered Out\nPrevents Zero-Advantage No-Ops"]
+    PROF -->|"126 Learnable Tasks (0 < pass_rate < 1)"| SPLIT["Parallel Training from Same Base Weights"]
+
+    SPLIT --> RFT["RFT (Offline Rejection Sampling)\n246 Passing Solutions | 62 Steps | 0 Online Rollouts"]
+    SPLIT --> GRPO["GRPO-Style Online RL\nSigned Group Advantages | 16 Steps | 1,024 Rollouts"]
+    SPLIT --> DPO["Online DPO\nZero-VRAM Ref via disable_adapter() + NLL | 16 Rounds | 1,024 Rollouts"]
+
+    RFT --> GUARD["GUARD Sandboxed Grading\nSubprocess Limits: 3GB RAM, 10s CPU, OS/IO Disabled"]
+    GRPO --> GUARD
+    DPO --> GUARD
+
+    GUARD --> DEV["Strict DEV-Only Checkpoint Selection\nMBPP Dev (n=90, k=4) | Fallback to Base on Ties"]
+    DEV -->|"Selected: rft_s62, grpo_s16, dpo_s8"| EVAL["Untouched Test & OOD Evaluation\n4,000-Resample Paired Bootstrap 95% CIs"]
+
+    EVAL --> RES1["MBPP Test (Held-out, n=150, k=4)\nRFT +0.045 [+0.010, +0.078] Sig. > 0\nDPO +0.037 | GRPO +0.013"]
+    EVAL --> RES2["HumanEval (OOD, n=164, k=2)\nGRPO +0.030 (59.1% pass@1)\nRFT -0.034 | DPO -0.021"]
+    EVAL --> RES3["Token Efficiency\nGRPO ~80 -> ~52 Tokens (~35% Reduction)\n0% Truncation (Zero Length-Hacking)"]
+
+    classDef baseNode fill:#1e293b,stroke:#64748b,stroke-width:2px,color:#f8fafc
+    classDef filterNode fill:#4c1d95,stroke:#8b5cf6,stroke-width:2px,color:#f5f3ff
+    classDef dropNode fill:#334155,stroke:#94a3b8,stroke-width:1.5px,color:#cbd5e1
+    classDef rftNode fill:#1d4ed8,stroke:#60a5fa,stroke-width:2px,color:#eff6ff
+    classDef grpoNode fill:#c2410c,stroke:#fb923c,stroke-width:2px,color:#fff7ed
+    classDef dpoNode fill:#15803d,stroke:#4ade80,stroke-width:2px,color:#f0fdf4
+    classDef guardNode fill:#991b1b,stroke:#f87171,stroke-width:2px,color:#fef2f2
+    classDef evalNode fill:#0f766e,stroke:#2dd4bf,stroke-width:2px,color:#f0fdfa
+    classDef winNode fill:#065f46,stroke:#34d399,stroke-width:2px,color:#ecfdf5
+
+    class BASE,SPLIT baseNode
+    class PROF filterNode
+    class DROP dropNode
+    class RFT rftNode
+    class GRPO grpoNode
+    class DPO dpoNode
+    class GUARD guardNode
+    class DEV,EVAL evalNode
+    class RES1,RES2,RES3 winNode
+```
+
+---
+
+## Why This Lab Exists: Training Loss vs. Unseen Generalization
+
+> **Most LLM fine-tuning demos look great on training loss and quietly overfit or regress on unseen benchmarks.**
+
+I built a controlled post-training lab from scratch on a free **Google Colab T4 GPU (15.6 GB VRAM)** to benchmark **RFT** vs. **GRPO-style Online RL** vs. **Online DPO** head-to-head on **`Qwen2.5-1.5B-Instruct`** across **MBPP** (`train` / `dev` / `test`) and **HumanEval** (out-of-distribution). Reading engineering blogs from AI labs and infrastructure teams—including **Google DeepMind**, **Fireworks AI**, and the **PyTorch** and **Qwen** ecosystems—keeps surfacing the exact gap between clean training curves and real-world serving or generalization bottlenecks, so I decided to test it directly.
+
+### How the Comparison Stays Fair & Eliminates Silent RL/DPO No-Ops
+
+* 🎯 **Difficulty-Filtered Training Pool:** Profiled the base model (`k=8, T=1.0`) across `200` MBPP training tasks first to train only on **learnable tasks** (`0 < pass_rate < 1` — `126` learnable problems alongside `53` never-solved and `21` always-solved tasks) where advantage signals are strictly non-zero.
+* ⚡ **Parallel Training from One Base:** Trained **RFT**, **GRPO** (signed group-normalized advantages), and **Online DPO** (zero-extra-VRAM base reference via `disable_adapter()` toggling + NLL anchor) independently from the exact same base weights.
+* 🛡️ **Strict Statistical Guardrails:** Graded completions inside a resource-limited subprocess (`GUARD`), selected checkpoints on **`DEV` only** (falling back to `base` on ties/regressions), and ran **4,000-resample paired-bootstrap 95% CIs** on untouched test splits.
+
+### What the Full Run Revealed
+
+* 📊 **In-Distribution vs. OOD Trade-Off:** **RFT** (`rft_s62`) delivered a statistically significant **`+4.5%` (`+0.045`) `pass@1` gain** on held-out **MBPP Test** (`0.462 → 0.507`, 95% CI `[+0.010, +0.078]`, strictly `> 0`), but dipped **`-3.4%` (`-0.034`)** OOD on **HumanEval** (`0.561 → 0.527`) due to style overfitting. **GRPO** (`grpo_s16`) was the only method to post a positive OOD gain on **HumanEval** (**`+3.0%` / `+0.030`**, reaching **`59.1%` / `0.591` `pass@1`**) while holding MBPP Test gains (`+0.013`).
+* 📈 **Online DPO Momentum:** **Online DPO** (`dpo_s8`) nearly matched RFT on held-out **MBPP Test** (**`+3.7%` / `+0.037` `pass@1`**, `0.462 → 0.498`, CI `[+0.000, +0.072]`) as implicit preference logits margins broke out to **`~+0.25` by step 16** (Panel 2 of the diagnostics dashboard).
+* ✂️ **~35% Token Reduction (Zero Length-Hacking):** Instead of becoming verbose, **GRPO** cut mean response length on MBPP Test from **`~80` tokens** (`base`) down to **`~52` tokens** (`grpo`) with **`0%` truncation** (Panel 5 of the diagnostics dashboard).
+
+> *Sandboxed evaluation harness and RLVR-style benchmark inspired by post-training and inference engineering work across **Google DeepMind**, **Fireworks AI**, **PyTorch**, and **Qwen**.*
+>
+> `#MachineLearning` `#LLM` `#ReinforcementLearning` `#PostTraining` `#GRPO` `#DPO` `#PyTorch` `#AIEngineering`
 
 ---
 
